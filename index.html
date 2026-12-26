@@ -19,24 +19,39 @@ svg{width:100%;background:var(--card);border-radius:8px}
 text{fill:var(--dim);font-size:11px}
 table{border-collapse:collapse;font-size:.85rem;width:100%}
 td,th{padding:6px 4px;border-bottom:1px solid var(--dim);text-align:right;white-space:nowrap}
-.scroll{overflow-x:auto}
+.scroll{overflow:auto;max-height:40vh}
+summary{padding:12px 0;font-weight:700}
 </style>
 </head>
 <body>
 <h1>Mijn weegschaal</h1>
 <button id="go">Verbind en weeg</button>
 <p id="msg" role="status">Tik op de knop, ga op de weegschaal staan en kies hem in de lijst.</p>
+<div id="big"></div>
+<div id="when"></div>
+<div class="scroll"><table id="tab"></table></div>
+<p>Verschil met je eerste meting. Kies je lijnen:</p>
+<div class="row" id="metric"></div>
+<svg id="chart" viewBox="0 0 350 192" role="img" aria-label="Grafiek"></svg>
+<div id="legend"></div>
+<details><summary>Meting zelf invoeren of uploaden</summary>
+<div class="row">
+<label>Datum en tijd <input id="h_t" type="datetime-local" style="width:auto"></label>
+<label>Gewicht (kg) <input id="h_kg" type="number" step="0.1" inputmode="decimal"></label>
+<label>Vet % <input id="h_fat" type="number" step="0.1" inputmode="decimal"></label>
+<label>Water % <input id="h_water" type="number" step="0.1" inputmode="decimal"></label>
+<label>Spier % <input id="h_muscle" type="number" step="0.1" inputmode="decimal"></label>
+<label>Bot (kg) <input id="h_bone" type="number" step="0.1" inputmode="decimal"></label>
+<button id="add">Meting opslaan</button>
+</div>
+<div class="row"><label>CSV uit deze app terugzetten <input id="file" type="file" accept=".csv,text/csv" style="width:100%"></label></div>
+</details>
+<details><summary>Instellingen</summary>
 <div class="row">
 <label>Lengte (cm) <input id="len" type="number" inputmode="numeric"></label>
 <label>Gebruiker <select id="user"></select></label>
 </div>
-<div id="big"></div>
-<div id="when"></div>
-<p>Verschil met je eerste meting. Kies je lijnen:</p>
-<div class="row" id="metric"></div>
-<svg id="chart" viewBox="0 0 340 180" role="img" aria-label="Grafiek"></svg>
-<div id="legend"></div>
-<div class="scroll"><table id="tab"></table></div>
+</details>
 <div class="row"><button id="csv">Exporteer CSV</button></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -111,6 +126,14 @@ function draw(){
     const t0=Math.min(...ts),span=Math.max(...ts)-t0||1,max=Math.max(1,...ys.map(Math.abs));
     const X=t=>40+(t-t0)/span*290,Y=v=>90-v/max*75;
     s=`<line x1="40" x2="330" y1="90" y2="90" stroke="gray" stroke-dasharray="4"/><text x="3" y="19">+${max.toFixed(1)}</text><text x="3" y="94">0</text><text x="3" y="169">-${max.toFixed(1)}</text>`;
+    // datums onder de grafiek, met genoeg ruimte ertussen
+    let vorige=-99;
+    for(const t of [...ts].sort((a,b)=>a-b)){
+      const x=X(t);
+      if(x-vorige<48)continue;
+      vorige=x;
+      s+=`<line x1="${x}" x2="${x}" y1="165" y2="170" stroke="gray"/><text x="${x}" y="184" text-anchor="middle">${new Date(t).toLocaleDateString('nl-NL',{day:'numeric',month:'short'})}</text>`;
+    }
     for(const l of lines){
       const c=COL[l.k],d=l.p[l.p.length-1][1];
       s+=`<polyline fill="none" stroke="${c}" stroke-width="2" points="${l.p.map(([t,v])=>[X(t),Y(v)])}"/>`
@@ -129,6 +152,28 @@ $('tab').onclick=e=>{
   if(!k||!confirm('Deze meting verwijderen?'))return;
   data[k]={user:data[k].user,t:data[k].t,deleted:true};
   save();draw();
+};
+$('add').onclick=()=>{
+  const values={};
+  for(const k of ['kg','fat','water','muscle','bone']){const v=$('h_'+k).value;if(v!=='')values[k]=+v}
+  if(!values.kg){$('msg').textContent='Vul minstens het gewicht in.';alert($('msg').textContent);return}
+  const t=$('h_t').value?new Date($('h_t').value).getTime():Date.now();
+  put(+($('user').value||1),t,values);
+  $('msg').textContent='Meting opgeslagen.';alert($('msg').textContent);
+  for(const k in values)$('h_'+k).value='';
+};
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const [head,...lines]=(await f.text()).trim().split(/\r?\n/).map(l=>l.split(';'));
+  const user=+($('user').value||1);
+  let n=0;
+  for(const l of lines){
+    const t=Date.parse(l[0]);if(!t)continue;
+    const values={};
+    head.forEach((k,i)=>{const v=parseFloat((l[i]||'').replace(',','.'));if(['kg','fat','water','muscle','bone','kcal'].includes(k)&&!isNaN(v))values[k]=v});
+    if(Object.keys(values).length){put(user,t,values);n++}
+  }
+  alert(n+' metingen ingelezen.');e.target.value='';
 };
 $('metric').innerHTML=Object.entries(M).map(([k,n])=>`<label style="color:${COL[k]}"><input type="checkbox" value="${k}" ${['kg','mkg','fkg'].includes(k)?'checked':''}> ${n}</label>`).join('');
 $('metric').onchange=$('user').onchange=draw;
