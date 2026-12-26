@@ -14,7 +14,10 @@ button,input,select{font:inherit;color:var(--ink);background:var(--card);border:
 .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 .row input{width:7em}
 #metric input{width:auto}
-#big{font-size:3.5rem;font-weight:800;margin:12px 0 0}
+#big{font-size:2.6rem;font-weight:800;margin:12px 0 0}
+#tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
+#tiles div{background:var(--card);border-radius:8px;padding:8px;font-size:.75rem;color:var(--dim)}
+#tiles b{display:block;font-size:1.1rem;color:var(--ink)}
 svg{width:100%;background:var(--card);border-radius:8px}
 text{fill:var(--dim);font-size:11px}
 table{border-collapse:collapse;font-size:.85rem;width:100%}
@@ -29,11 +32,12 @@ summary{padding:12px 0;font-weight:700}
 <p id="msg" role="status">Tik op de knop, ga op de weegschaal staan en kies hem in de lijst.</p>
 <div id="big"></div>
 <div id="when"></div>
-<div class="scroll"><table id="tab"></table></div>
+<div id="tiles"></div>
 <p>Verschil met je eerste meting. Kies je lijnen:</p>
 <div class="row" id="metric"></div>
 <svg id="chart" viewBox="0 0 350 192" role="img" aria-label="Grafiek"></svg>
 <div id="legend"></div>
+<div class="scroll"><table id="tab"></table></div>
 <details><summary>Meting zelf invoeren of uploaden</summary>
 <div class="row">
 <label>Datum en tijd <input id="h_t" type="datetime-local" style="width:auto"></label>
@@ -52,6 +56,14 @@ summary{padding:12px 0;font-weight:700}
 <label>Gebruiker <select id="user"></select></label>
 </div>
 </details>
+<details><summary>Opslaan in GitHub</summary>
+<div class="row">
+<label>Privé-repository <input id="repo" placeholder="naam/weegschaal-data" autocapitalize="off" style="width:100%"></label>
+<label>Token <input id="token" type="password" autocomplete="off" style="width:100%"></label>
+<button id="sync">Bewaar en synchroniseer</button>
+</div>
+<p id="gh" role="status">Nog niet ingesteld.</p>
+</details>
 <div class="row"><button id="csv">Exporteer CSV</button></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -62,7 +74,7 @@ const COL={kg:'#2f7de1',mkg:'#1f9d55',fkg:'#e0701b',bmi:'#8b5cf6',fat:'#d63b5c',
 const kgOf=(kg,p)=>kg&&p!=null?+(kg*p/100).toFixed(1):undefined;
 let data={};
 try{data=JSON.parse(localStorage.getItem('weeg'))||{};$('len').value=localStorage.getItem('lengte')||''}catch(e){}
-const save=()=>{try{localStorage.setItem('weeg',JSON.stringify(data));localStorage.setItem('lengte',$('len').value)}catch(e){$('msg').textContent='Opslaan lukt niet in deze browser.'}};
+const save=()=>{planSync();try{localStorage.setItem('weeg',JSON.stringify(data));localStorage.setItem('lengte',$('len').value)}catch(e){$('msg').textContent='Opslaan lukt niet in deze browser.'}};
 const time=raw=>(raw+EPOCH)*1000>Date.now()+31536e6?raw*1000:(raw+EPOCH)*1000;
 function put(user,t,values){
   const k=user+'_'+t;
@@ -115,6 +127,7 @@ function draw(){
   const all=rows(),last=all[all.length-1];
   $('big').textContent=last&&last.kg?last.kg.toFixed(1).replace('.',',')+' kg':'';
   $('when').textContent=last?new Date(last.t).toLocaleString('nl-NL'):'Nog geen metingen.';
+  $('tiles').innerHTML=last?['bmi','fat','water','muscle','bone','kcal'].map(k=>`<div>${M[k]}<b>${last[k]??'-'}</b></div>`).join(''):'';
   // elke lijn toont het verschil met de eerste meting, allemaal op dezelfde schaal
   const lines=[...document.querySelectorAll('#metric input:checked')].map(c=>{
     const p=all.filter(r=>r[c.value]!=null);
@@ -175,6 +188,40 @@ $('file').onchange=async e=>{
   }
   alert(n+' metingen ingelezen.');e.target.value='';
 };
+$('repo').value=localStorage.getItem('repo')||'';
+$('token').value=localStorage.getItem('token')||'';
+async function sync(){
+  const repo=localStorage.getItem('repo'),token=localStorage.getItem('token');
+  if(!repo||!token)return;
+  try{
+    const url=`https://api.github.com/repos/${repo}/contents/metingen.json`;
+    const headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
+    const get=await fetch(url,{headers,cache:'no-store'});
+    if(!get.ok&&get.status!==404)throw new Error('lezen mislukt ('+get.status+')');
+    const file=get.ok?await get.json():null;
+    const old=file?atob(file.content.replace(/\s/g,'')):'';
+    for(const [k,r] of Object.entries(old?JSON.parse(old):{})){
+      const gone=r.deleted||data[k]?.deleted;
+      data[k]={...r,...data[k]};
+      if(gone)data[k].deleted=true;
+    }
+    localStorage.setItem('weeg',JSON.stringify(data));draw();
+    const now=JSON.stringify(data);
+    if(now!==old){
+      const put=await fetch(url,{method:'PUT',headers,body:JSON.stringify({message:'metingen bijgewerkt',content:btoa(now),sha:file?.sha})});
+      if(!put.ok)throw new Error('opslaan mislukt ('+put.status+')');
+    }
+    $('gh').textContent='Opgeslagen in GitHub om '+new Date().toLocaleTimeString('nl-NL');
+  }catch(e){$('gh').textContent='GitHub: '+e.message;$('msg').textContent='Niet in GitHub opgeslagen. Kijk bij Opslaan in GitHub.'}
+}
+let timer,queue=Promise.resolve();
+function planSync(){clearTimeout(timer);timer=setTimeout(()=>queue=queue.then(sync),2000)}
+$('sync').onclick=()=>{
+  localStorage.setItem('repo',$('repo').value.trim());
+  localStorage.setItem('token',$('token').value.trim());
+  $('gh').textContent='Bezig…';queue=queue.then(sync);
+};
+planSync();
 $('metric').innerHTML=Object.entries(M).map(([k,n])=>`<label style="color:${COL[k]}"><input type="checkbox" value="${k}" ${['kg','mkg','fkg'].includes(k)?'checked':''}> ${n}</label>`).join('');
 $('metric').onchange=$('user').onchange=draw;
 $('len').oninput=()=>{save();draw()};
