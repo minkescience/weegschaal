@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mijn weegschaal</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef4f3;--card:#fff;--ink:#14302f;--dim:#557371;--acc:#0b7a75}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1f1f;--card:#183030;--ink:#e4f2f0;--dim:#9bbab7;--acc:#4fd1c5}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;max-width:560px;margin-inline:auto}
+h1{font-size:1.3rem}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--dim);border-radius:8px;padding:10px}
+#go{width:100%;background:var(--acc);color:var(--bg);border:0;font-weight:700;padding:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.row input{width:7em}
+#big{font-size:3.5rem;font-weight:800;margin:12px 0 0}
+svg{width:100%;background:var(--card);border-radius:8px}
+text{fill:var(--dim);font-size:11px}
+table{border-collapse:collapse;font-size:.85rem;width:100%}
+td,th{padding:6px 4px;border-bottom:1px solid var(--dim);text-align:right;white-space:nowrap}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<h1>Mijn weegschaal</h1>
+<button id="go">Verbind en weeg</button>
+<p id="msg" role="status">Tik op de knop, ga op de weegschaal staan en kies hem in de lijst.</p>
+<div class="row">
+<label>Lengte (cm) <input id="len" type="number" inputmode="numeric"></label>
+<label>Gebruiker <select id="user"></select></label>
+</div>
+<div id="big"></div>
+<div id="when"></div>
+<div class="row"><select id="metric" aria-label="Grafiek van"></select></div>
+<svg id="chart" viewBox="0 0 340 180" role="img" aria-label="Grafiek"></svg>
+<div class="scroll"><table id="tab"></table></div>
+<div class="row"><button id="csv">Exporteer CSV</button></div>
+<script>
+const $=id=>document.getElementById(id);
+const uuid=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
+const EPOCH=1262304000; // 1-1-2010
+const M={kg:'Gewicht (kg)',bmi:'BMI',fat:'Vet %',water:'Water %',muscle:'Spier %',bone:'Bot (kg)',kcal:'kcal'};
+let data={};
+try{data=JSON.parse(localStorage.getItem('weeg'))||{};$('len').value=localStorage.getItem('lengte')||''}catch(e){}
+const save=()=>{try{localStorage.setItem('weeg',JSON.stringify(data));localStorage.setItem('lengte',$('len').value)}catch(e){$('msg').textContent='Opslaan lukt niet in deze browser.'}};
+const time=raw=>(raw+EPOCH)*1000>Date.now()+31536e6?raw*1000:(raw+EPOCH)*1000;
+function put(user,t,values){
+  const k=user+'_'+t;
+  data[k]={...data[k],user,t,...values};
+  save();draw();
+  $('msg').textContent='Meting ontvangen van '+new Date(t).toLocaleString('nl-NL');
+}
+function onWeight(e){
+  const v=e.target.value;
+  if(v.byteLength<14)return;
+  const flag=v.getUint8(0);
+  if(flag&0x60){$('msg').textContent='Zet de weegschaal op kg.';return}
+  put(v.getUint8(13),time(v.getUint32(5,true)),{kg:v.getUint16(1,true)/100});
+}
+function onBody(e){
+  const v=e.target.value;
+  if(v.byteLength<16)return;
+  const n=i=>(v.getUint16(i,true)&0x0fff)/10;
+  put(v.getUint8(5),time(v.getUint32(1,true)),{kcal:v.getUint16(6,true),fat:n(8),water:n(10),muscle:n(12),bone:n(14)});
+}
+$('go').onclick=async()=>{
+  if(!navigator.bluetooth){$('msg').textContent='Deze browser kan geen Bluetooth. Gebruik Chrome op Android.';return}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[uuid('78b2')]});
+    $('msg').textContent='Verbinden…';
+    const srv=await (await dev.gatt.connect()).getPrimaryService(uuid('78b2'));
+    for(const [id,fn] of [['8a22',onBody],['8a21',onWeight],['8a82',null]]){
+      const c=await srv.getCharacteristic(uuid(id));
+      if(fn)c.addEventListener('characteristicvaluechanged',fn);
+      await c.startNotifications();
+    }
+    // zet de klok van de weegschaal gelijk en vraag de metingen op
+    const cmd=new DataView(new ArrayBuffer(5));
+    cmd.setUint8(0,2);
+    cmd.setUint32(1,Math.floor(Date.now()/1000)-EPOCH,true);
+    await (await srv.getCharacteristic(uuid('8a81'))).writeValue(cmd);
+    $('msg').textContent='Verbonden. Wacht op de meting…';
+  }catch(e){$('msg').textContent='Niet gelukt: '+e.message+' Stap op de weegschaal en probeer opnieuw.'}
+};
+function rows(){
+  const u=$('user').value,h=$('len').value/100;
+  return Object.values(data).filter(r=>String(r.user)===u).sort((a,b)=>a.t-b.t)
+    .map(r=>({...r,bmi:r.kg&&h?+(r.kg/h/h).toFixed(1):undefined}));
+}
+function draw(){
+  const users=[...new Set(Object.values(data).map(r=>r.user))],cur=$('user').value;
+  $('user').innerHTML=users.map(u=>`<option value="${u}">${u==255?'gast':u}</option>`).join('');
+  if(users.map(String).includes(cur))$('user').value=cur;
+  const all=rows(),last=all[all.length-1],m=$('metric').value;
+  $('big').textContent=last&&last.kg?last.kg.toFixed(1).replace('.',',')+' kg':'';
+  $('when').textContent=last?new Date(last.t).toLocaleString('nl-NL'):'Nog geen metingen.';
+  const p=all.filter(r=>r[m]!=null);
+  let s='';
+  if(p.length){
+    const ys=p.map(r=>r[m]),lo=Math.min(...ys)-.5,hi=Math.max(...ys)+.5,t0=p[0].t,span=p[p.length-1].t-t0||1;
+    const xy=p.map(r=>[35+(r.t-t0)/span*295,160-(r[m]-lo)/(hi-lo)*140]);
+    s=`<polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${xy.join(' ')}"/>`
+     +xy.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="3" fill="var(--acc)"/>`).join('')
+     +`<text x="3" y="22">${hi.toFixed(1)}</text><text x="3" y="163">${lo.toFixed(1)}</text>`;
+  }
+  $('chart').innerHTML=s;
+  $('tab').innerHTML='<tr><th>Datum</th>'+Object.values(M).map(n=>`<th>${n}</th>`).join('')+'</tr>'
+    +all.slice().reverse().map(r=>'<tr><td>'+new Date(r.t).toLocaleString('nl-NL',{dateStyle:'short',timeStyle:'short'})+'</td>'
+    +Object.keys(M).map(k=>`<td>${r[k]??'-'}</td>`).join('')+'</tr>').join('');
+}
+$('metric').innerHTML=Object.entries(M).map(([k,n])=>`<option value="${k}">${n}</option>`).join('');
+$('metric').onchange=$('user').onchange=draw;
+$('len').oninput=()=>{save();draw()};
+$('csv').onclick=()=>{
+  const keys=Object.keys(M);
+  const txt=['datum;'+keys.join(';'),...rows().map(r=>new Date(r.t).toISOString()+';'+keys.map(k=>r[k]??'').join(';'))].join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([txt],{type:'text/csv'}));
+  a.download='metingen.csv';a.click();
+};
+draw();
+</script>
+</body>
+</html>
